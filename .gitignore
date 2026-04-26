@@ -1,82 +1,20 @@
-# Created by https://www.toptal.com/developers/gitignore/api/images,data
-# Edit at https://www.toptal.com/developers/gitignore?templates=images,data
+# Data and Training folders
+data/
+train/
+valid/
+test/
 
-### Data ###
-*.csv
-*.dat
-*.efx
-*.gbr
-*.key
-*.pps
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
 
+# System files
+.DS_Store
+.vscode/
 
-*.sdf
-*.tax2010
-*.vcf
-*.xml
-
-### Images ###
-# JPEG
-*.jpg
-*.jpeg
-*.jpe
-*.jif
-*.jfif
-*.jfi
-
-# JPEG 2000
-*.jp2
-*.j2k
-*.jpf
-*.jpx
-*.jpm
-*.mj2
-
-# JPEG XR
-*.jxr
-*.hdp
-*.wdp
-
-# Graphics Interchange Format
-*.gif
-
-# RAW
-*.raw
-
-# Web P
-*.webp
-
-# Portable Network Graphics
-*.png
-
-# Animated Portable Network Graphics
-*.apng
-
-# Multiple-image Network Graphics
-*.mng
-
-# Tagged Image File Format
-*.tiff
-*.tif
-
-# Scalable Vector Graphics
-*.svg
-*.svgz
-
-
-
-# X BitMap
-*.xbm
-
-# BMP
-*.bmp
-*.dib
-
-# ICO
-*.ico
-
-# 3D Images
-*.3dm
-*.max
-
-# End of https://www.toptal.com/developers/gitignore/api/images,data
+# Model and History (uncomment if you want to exclude these, but usually needed for deployment)
+# plant_disease_model.keras
+# training_history.json

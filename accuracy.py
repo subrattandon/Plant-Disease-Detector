@@ -11,6 +11,11 @@ model = tf.keras.models.load_model('trained_plant_disease_model.keras')
 model.summary()
 
 # Ensure test data is processed correctly
+import os
+if not os.path.exists('test_data'):
+    print("Error: 'test_data' directory not found.")
+    exit()
+
 test_data_gen = tf.keras.preprocessing.image.ImageDataGenerator(rescale=1.0 / 255)
 test_data = test_data_gen.flow_from_directory(
     'test_data',
@@ -21,8 +26,8 @@ test_data = test_data_gen.flow_from_directory(
 )
 
 
-
 # Process predictions
+predictions = model.predict(test_data)
 predicted_classes = np.argmax(predictions, axis=1)  # Get predicted labels
 true_labels = test_data.classes  # Ground truth labels
 
