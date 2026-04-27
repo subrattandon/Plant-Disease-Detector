@@ -6,6 +6,10 @@ import matplotlib.pyplot as plt
 from PIL import Image
 from io import BytesIO
 import os
+import sys
+
+# Add backend to path so we can import from it
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'backend'))
 from cures_dict import CURES
 from deep_translator import GoogleTranslator
 from gtts import gTTS
@@ -131,7 +135,8 @@ def generate_audio(text, lang_code):
 @st.cache_resource
 def load_model():
     try:
-        model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plant_disease_model.keras")
+        # Path updated to look into the backend folder
+        model_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", "plant_disease_model.keras")
         return tf.keras.models.load_model(model_path)
     except Exception as e:
         st.error(f"Error loading model: {e}")
@@ -232,7 +237,7 @@ if app_mode == "✨ Home":
             st.info("Please select '📊 Analysis' from the sidebar to begin.")
     
     with col2:
-        image_path = "Picture1.jpg"
+        image_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "Picture1.jpg")
         if os.path.exists(image_path):
             st.image(image_path, use_container_width=True)
         else:
