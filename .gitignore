@@ -16,6 +16,6 @@ venv3/
 .DS_Store
 .vscode/
 
-# Model and History (uncomment if you want to exclude these, but usually needed for deployment)
-# plant_disease_model.keras
-# training_history.json
+# Logs
+streamlit_out.log
+*.log
