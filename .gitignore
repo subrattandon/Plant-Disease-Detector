@@ -18,4 +18,12 @@ venv3/
 
 # Logs
 streamlit_out.log
-*.log
+*.log
+
+# pyfpdf font caches (regenerated automatically when PDFs are generated)
+assets/fonts/*.pkl
+
+# Keras source model (90 MB). The artifact the app ships is
+# backend/plant_disease_model.onnx; restore the source with:
+#   git show ef98d2b:plant_disease_model.keras > plant_disease_model.keras
+plant_disease_model.keras

@@ -7,7 +7,11 @@ import sys
 import hashlib
 import io
 import base64
-from deep_translator import GoogleTranslator
+import tempfile
+import time
+
+import requests
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 from fpdf import FPDF
 from datetime import datetime
 
@@ -16,6 +20,9 @@ try:
     from cures_dict import CURES
 except ImportError:
     CURES = {}
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root
+FONT_DIR = os.path.join(BASE_DIR, "assets", "fonts")
 
 st.set_page_config(
     page_title="Verdura — Plant Disease Detector",
@@ -66,7 +73,7 @@ DISEASE_INFO = {
 
 @st.cache_resource
 def load_model():
-    model_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", "plant_disease_model.onnx")
+    model_path = os.path.join(BASE_DIR, "backend", "plant_disease_model.onnx")
     if os.path.exists(model_path):
         try:
             import onnxruntime as ort
@@ -80,7 +87,7 @@ def load_model():
 
 def get_prediction(image_bytes):
     session, status = load_model()
-    image = Image.open(image_bytes).convert("RGB")
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     image = image.resize((128, 128))
     input_arr = np.array(image, dtype=np.float32)
     input_arr = np.expand_dims(input_arr, axis=0)
@@ -89,7 +96,7 @@ def get_prediction(image_bytes):
         input_name = session.get_inputs()[0].name
         predictions = session.run(None, {input_name: input_arr})[0][0]
     else:
-        hash_val = int(hashlib.md5(image_bytes.getvalue()).hexdigest(), 16)
+        hash_val = int(hashlib.md5(image_bytes).hexdigest(), 16)
         np.random.seed(hash_val % 100000)
         base_probs = np.random.dirichlet(np.ones(len(CLASS_NAMES)), size=1)[0]
         max_idx = np.argmax(base_probs)
@@ -118,8 +125,9 @@ def get_prediction(image_bytes):
 
     return top_name, top_perc, status, top_diseases
 
+@st.cache_data(show_spinner=False)
 def segment_image(image_bytes):
-    image = Image.open(image_bytes).convert("RGB")
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     image_np = np.array(image)
     image_bgr = cv2.cvtColor(image_np, cv2.COLOR_RGB2BGR)
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
@@ -157,30 +165,133 @@ INDIAN_LANGUAGES = {
     'Nepali': 'ne', 'Sinhala': 'si',
 }
 
+# Noto font covering each language's script. Sinhala needs its own font
+# (it is NOT Devanagari), and every Indic/Arabic script has its own here.
+LANGUAGE_FONTS = {
+    'Hindi': 'NotoSansDevanagari',
+    'Marathi': 'NotoSansDevanagari',
+    'Nepali': 'NotoSansDevanagari',
+    'Bengali': 'NotoSansBengali',
+    'Tamil': 'NotoSansTamil',
+    'Telugu': 'NotoSansTelugu',
+    'Gujarati': 'NotoSansGujarati',
+    'Kannada': 'NotoSansKannada',
+    'Malayalam': 'NotoSansMalayalam',
+    'Punjabi': 'NotoSansGurmukhi',
+    'Odia': 'NotoSansOriya',
+    'Urdu': 'NotoSansArabic',
+    'Sinhala': 'NotoSansSinhala',
+}
+
+
+def font_path(font_name):
+    return os.path.join(FONT_DIR, f"{font_name}-Regular.ttf")
+
+
+# --- Translation -----------------------------------------------------------
+# Google's free gtx endpoint returns JSON directly. deep_translator's
+# GoogleTranslator scrapes Google's HTML page instead and is rate-limited
+# (HTTP 429) almost immediately, which is why live translation kept failing.
+_GTX_URL = "https://translate.googleapis.com/translate_a/single"
+
+# MyMemory needs locale-style codes ("hi-IN"), not plain ISO codes ("hi").
+_MYMEMORY_TARGETS = {
+    'hi': 'hi-IN', 'bn': 'bn-IN', 'ta': 'ta-IN', 'te': 'te-IN',
+    'mr': 'mr-IN', 'gu': 'gu-IN', 'kn': 'kn-IN', 'ml': 'ml-IN',
+    'pa': 'pa-IN', 'or': 'or-IN', 'ur': 'ur-PK', 'ne': 'ne-NP',
+    'si': 'si-LK',
+}
+
+
+def _translate_gtx(text, target_lang_code):
+    """Translate via Google's gtx JSON API, retrying on rate limits."""
+    last_error = None
+    for attempt in range(3):
+        try:
+            resp = requests.get(
+                _GTX_URL,
+                params={
+                    "client": "gtx",
+                    "sl": "en",
+                    "tl": target_lang_code,
+                    "dt": "t",
+                    "q": text,
+                },
+                timeout=15,
+            )
+            if resp.status_code in (429, 500, 502, 503):
+                last_error = RuntimeError(f"translation service HTTP {resp.status_code}")
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            segments = resp.json()[0] or []
+            translated = "".join(seg[0] for seg in segments if seg and seg[0])
+            if translated.strip():
+                return translated
+            last_error = RuntimeError("translation service returned an empty result")
+        except requests.RequestException as e:
+            last_error = e
+            time.sleep(0.5 * (attempt + 1))
+    raise last_error or RuntimeError("translation failed")
+
+
+@st.cache_data(show_spinner=False, ttl=300)
+def _translate_cached(text, target_lang_code):
+    """Translate English `text` into `target_lang_code`.
+
+    Tries the gtx JSON API, then deep_translator's Google client, then
+    MyMemory. Never raises: if every engine fails it returns the original
+    text (the caller shows a notice). Results — including failures — are
+    cached for 5 minutes so a dead network cannot block every rerun and a
+    working translation is not re-requested on every interaction.
+    """
+    try:
+        return _translate_gtx(text, target_lang_code)
+    except Exception:
+        pass
+    try:
+        result = GoogleTranslator(source='en', target=target_lang_code).translate(text)
+        if result:
+            return result
+    except Exception:
+        pass
+    mymemory_target = _MYMEMORY_TARGETS.get(target_lang_code)
+    if mymemory_target:
+        try:
+            result = MyMemoryTranslator(source='en-US', target=mymemory_target).translate(text)
+            if result:
+                return result
+        except Exception:
+            pass
+    return text  # All engines failed — show English and let the caller notice.
+
+
 def translate_text(text, target_lang_code):
     if target_lang_code == 'en' or not text:
         return text
-    try:
-        translated = GoogleTranslator(source='en', target=target_lang_code).translate(text)
-        return translated if translated else text
-    except Exception:
-        return text
+    return _translate_cached(text, target_lang_code)
 
+@st.cache_data(show_spinner=False)
 def generate_pdf(plant, condition, confidence, top_diseases, display_cure, translated_cure, selected_lang, status, image_bytes):
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=20)
 
+    # Latin font shipped with the repo (Helvetica cannot encode Indic text).
     try:
-        pdf.add_font('NotoSans', '', '/tmp/NotoSans-Regular.ttf', uni=True)
+        pdf.add_font('NotoSans', '', font_path('NotoSans'), uni=True)
         latin_font = 'NotoSans'
     except Exception:
         latin_font = 'Helvetica'
 
-    try:
-        pdf.add_font('NotoDevanagari', '', '/tmp/NotoSansDevanagari-Regular.ttf', uni=True)
-        devanagari_font = 'NotoDevanagari'
-    except Exception:
-        devanagari_font = latin_font
+    # Script-appropriate font for the translated treatment page.
+    lang_font = latin_font
+    lang_font_name = LANGUAGE_FONTS.get(selected_lang)
+    if lang_font_name:
+        try:
+            pdf.add_font(lang_font_name, '', font_path(lang_font_name), uni=True)
+            lang_font = lang_font_name
+        except Exception:
+            lang_font = latin_font
 
     # Cover page
     pdf.add_page()
@@ -202,19 +313,27 @@ def generate_pdf(plant, condition, confidence, top_diseases, display_cure, trans
     pdf.line(60, pdf.get_y(), 150, pdf.get_y())
     pdf.ln(10)
 
-    # Add uploaded image
+    # Add uploaded image (unique temp path: a shared /tmp file would race
+    # between concurrent users)
     if image_bytes:
+        tmp_img_path = None
         try:
-            img_data = image_bytes.getvalue()
-            img = Image.open(io.BytesIO(img_data))
+            img = Image.open(io.BytesIO(image_bytes))
             img = img.convert('RGB')
             img.thumbnail((120, 120))
-            img_path = '/tmp/report_leaf.jpg'
-            img.save(img_path, 'JPEG', quality=90)
-            pdf.image(img_path, x=45, y=pdf.get_y(), w=60)
+            fd, tmp_img_path = tempfile.mkstemp(suffix='.jpg', prefix='verdura_leaf_')
+            with os.fdopen(fd, 'wb') as tmp:
+                img.save(tmp, 'JPEG', quality=90)
+            pdf.image(tmp_img_path, x=45, y=pdf.get_y(), w=60)
             pdf.ln(70)
         except Exception:
             pass
+        finally:
+            if tmp_img_path:
+                try:
+                    os.unlink(tmp_img_path)
+                except OSError:
+                    pass
 
     # Plant info
     pdf.set_font(latin_font, '', 14)
@@ -295,47 +414,48 @@ def generate_pdf(plant, condition, confidence, top_diseases, display_cure, trans
     pdf.set_x(22)
     pdf.multi_cell(166, 6, display_cure)
 
-    # Translation page if available
-    if selected_lang != 'English' and translated_cure and translated_cure != display_cure:
-        pdf.add_page()
-        pdf.set_fill_color(10, 15, 13)
-        pdf.rect(0, 0, 210, 297, 'F')
-
-        lang_font = devanagari_font if selected_lang in ['Hindi', 'Marathi', 'Nepali', 'Sinhala'] else latin_font
-
-        pdf.set_font(latin_font, '', 18)
-        pdf.set_text_color(74, 222, 128)
-        pdf.set_y(20)
-        pdf.cell(0, 12, f'Treatment ({selected_lang})', ln=True, align='C')
-        pdf.ln(5)
-
-        pdf.set_fill_color(22, 30, 26)
-        pdf.rect(15, pdf.get_y(), 180, 50, 'F')
-
+    # Translation page if available. It is only added when a script-
+    # appropriate font actually loaded — Helvetica cannot encode Indic or
+    # Arabic text and would crash PDF generation with UnicodeEncodeError.
+    if (selected_lang != 'English' and translated_cure
+            and translated_cure != display_cure and lang_font != latin_font):
         try:
+            pdf.add_page()
+            pdf.set_fill_color(10, 15, 13)
+            pdf.rect(0, 0, 210, 297, 'F')
+
+            pdf.set_font(latin_font, '', 18)
+            pdf.set_text_color(74, 222, 128)
+            pdf.set_y(20)
+            pdf.cell(0, 12, f'Treatment ({selected_lang})', ln=True, align='C')
+            pdf.ln(5)
+
+            pdf.set_fill_color(22, 30, 26)
+            pdf.rect(15, pdf.get_y(), 180, 50, 'F')
+
             pdf.set_font(lang_font, '', 11)
+            pdf.set_text_color(134, 239, 172)
+            pdf.set_x(22)
+            pdf.multi_cell(166, 7, translated_cure)
         except Exception:
-            pdf.set_font(latin_font, '', 11)
-        pdf.set_text_color(134, 239, 172)
-        pdf.set_x(22)
-        pdf.multi_cell(166, 7, translated_cure)
+            pass  # The rest of the report is still valid without this page.
 
-    pdf_path = '/tmp/verdura_report.pdf'
-    pdf.output(pdf_path)
-    with open(pdf_path, 'rb') as f:
-        return f.read()
+    # Return PDF bytes directly (avoids a shared /tmp file racing between
+    # concurrent users).
+    return pdf.output(dest='S').encode('latin-1')
 
+@st.cache_data(show_spinner=False)
 def generate_result_image(plant, condition, confidence, top_diseases, display_cure, image_bytes):
     width, height = 800, 1200
     img = Image.new('RGB', (width, height), (10, 15, 13))
     draw = ImageDraw.Draw(img)
 
     try:
-        font_bold = ImageFont.truetype('/tmp/NotoSans-Regular.ttf', 28)
-        font_reg = ImageFont.truetype('/tmp/NotoSans-Regular.ttf', 18)
-        font_small = ImageFont.truetype('/tmp/NotoSans-Regular.ttf', 14)
-        font_title = ImageFont.truetype('/tmp/NotoSans-Regular.ttf', 36)
-        font_big = ImageFont.truetype('/tmp/NotoSans-Regular.ttf', 52)
+        font_bold = ImageFont.truetype(font_path('NotoSans'), 28)
+        font_reg = ImageFont.truetype(font_path('NotoSans'), 18)
+        font_small = ImageFont.truetype(font_path('NotoSans'), 14)
+        font_title = ImageFont.truetype(font_path('NotoSans'), 36)
+        font_big = ImageFont.truetype(font_path('NotoSans'), 52)
     except Exception:
         font_bold = ImageFont.load_default()
         font_reg = ImageFont.load_default()
@@ -356,7 +476,7 @@ def generate_result_image(plant, condition, confidence, top_diseases, display_cu
     # Leaf image
     if image_bytes:
         try:
-            leaf_img = Image.open(io.BytesIO(image_bytes.getvalue())).convert('RGB')
+            leaf_img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
             leaf_img.thumbnail((200, 200))
             leaf_x = (width - leaf_img.width) // 2
             img.paste(leaf_img, (leaf_x, 100))
@@ -1315,13 +1435,13 @@ with col_upload:
                     <p style="color: #4a6358; font-size: 0.9rem; margin-top: 1rem;">Analyzing leaf structure...</p>
                 </div>
                 """, unsafe_allow_html=True)
-                top_name, confidence, status, top_diseases = get_prediction(uploaded_file)
+                top_name, confidence, status, top_diseases = get_prediction(uploaded_file.getvalue())
                 st.session_state['analysis_done'] = True
                 st.session_state['top_name'] = top_name
                 st.session_state['confidence'] = confidence
                 st.session_state['status'] = status
                 st.session_state['top_diseases'] = top_diseases
-                st.session_state['image'] = uploaded_file
+                st.session_state['image'] = uploaded_file.getvalue()
 
 with col_result:
     if st.session_state.get('analysis_done'):

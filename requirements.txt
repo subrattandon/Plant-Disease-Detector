@@ -6,3 +6,8 @@ onnxruntime
 deep-translator
 gTTS
 fpdf
+requests
+
+# Only needed to re-convert the model (scripts/convert_keras_to_onnx.py):
+# onnx
+# h5py
